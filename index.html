@@ -53,8 +53,10 @@ function resetResult(){statusBox.textContent="";result.classList.add("hidden");}
 const numberLabel=document.getElementById("numberLabel");
 const put=(id,value)=>document.getElementById(id).textContent=value||"Not provided";
 form.addEventListener("submit",async e=>{e.preventDefault();const id=input.value.trim().toUpperCase();if(!id)return;result.classList.add("hidden");statusBox.style.color="#52635a";statusBox.textContent="Checking the official TBARC record…";button.disabled=true;button.textContent="Please wait…";
-try{let snap=await getDoc(doc(db,"documents",id));
-if(!snap.exists()) snap=await getDoc(doc(db,"certificates",id)); // backward compatibility for older certificate IDs
+try{
+const firestoreId=encodeURIComponent(id); // keep "/" inside one Firestore document ID
+let snap=await getDoc(doc(db,"documents",firestoreId));
+if(!snap.exists()) snap=await getDoc(doc(db,"certificates",firestoreId)); // backward compatibility for older certificate IDs
 if(!snap.exists()){statusBox.style.color="#b42318";statusBox.textContent="No matching record was found. Please check the number and try again.";return;}
 const d=snap.data();const revoked=String(d.status||"valid").toLowerCase()==="revoked";
 put("outNumber",d.documentNumber||d.certificateNumber||id);put("outName",d.name||d.documentTitle);put("outDesignation",d.designationAffiliation||d.designation||d.affiliation||d.issuingAuthority);put("outSubject",d.subject||d.description);put("outDate",d.issuedDate||d.issueDate||d.issuedOn);put("outValidity",d.validity);put("outRemarks",d.remarks);
