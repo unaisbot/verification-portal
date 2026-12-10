@@ -29,12 +29,15 @@ import{getFirestore,doc,getDoc,collection,getDocs,setDoc,deleteDoc}from"https://
 import{firebaseConfig}from"../firebase-config.js";
 const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
 const $=id=>document.getElementById(id);let cache=[],editing=null;
+// Encode slash-format numbers so each remains one Firestore document ID.
+const storageId=id=>encodeURIComponent(String(id||"").trim().toUpperCase());
+const displayId=r=>{if(r.documentNumber||r.certificateNumber)return r.documentNumber||r.certificateNumber;try{return decodeURIComponent(r._docId||r.id);}catch{return r._docId||r.id;}};
 function message(t,good=false){$("message").textContent=t;$("message").style.color=good?"#168044":"#b42318";}
 function clearForm(){editing=null;$("recordForm").reset();$("recordId").disabled=false;$("formTitle").textContent="Add a document";$("saveBtn").textContent="Save document";}
-function dataFromForm(){const id=$("recordId").value.trim().toUpperCase();return{id,data:{documentNumber:id,name:$("name").value.trim(),designationAffiliation:$("designationAffiliation").value.trim(),subject:$("subject").value.trim(),issuedDate:$("issuedDate").value,validity:$("validity").value.trim(),remarks:$("remarks").value.trim(),status:$("status").value,updatedAt:new Date().toISOString()}};}
+function dataFromForm(){const id=$("recordId").value.trim().toUpperCase();return{id,storageKey:storageId(id),data:{documentNumber:id,name:$("name").value.trim(),designationAffiliation:$("designationAffiliation").value.trim(),subject:$("subject").value.trim(),issuedDate:$("issuedDate").value,validity:$("validity").value.trim(),remarks:$("remarks").value.trim(),status:$("status").value,updatedAt:new Date().toISOString()}};}
 async function loadAll(){
   const [legacy,documents]=await Promise.all([getDocs(collection(db,"certificates")),getDocs(collection(db,"documents"))]);
-  cache=[...legacy.docs.map(x=>({id:x.id,_collection:"certificates",...x.data()})),...documents.docs.map(x=>({id:x.id,_collection:"documents",...x.data()}))];
+  cache=[...legacy.docs.map(x=>({_docId:x.id,id:x.id,_collection:"certificates",...x.data()})),...documents.docs.map(x=>({_docId:x.id,id:x.id,_collection:"documents",...x.data()}))];
   render();
   $("docCount").textContent=cache.length;
   $("validCount").textContent=cache.filter(x=>x.status!=="revoked").length;
@@ -42,23 +45,23 @@ async function loadAll(){
 }
 function render(){
   const q=$("search").value.toLowerCase();
-  const list=cache.filter(x=>[x.id,x.name,x.documentTitle,x.designationAffiliation,x.designation,x.affiliation,x.issuingAuthority,x.subject,x.description,x.validity,x.remarks].join(" ").toLowerCase().includes(q));
+  const list=cache.filter(x=>[x.id,x.documentNumber,x.certificateNumber,x.name,x.documentTitle,x.designationAffiliation,x.designation,x.affiliation,x.issuingAuthority,x.subject,x.description,x.validity,x.remarks].join(" ").toLowerCase().includes(q));
   $("rows").innerHTML="";
   if(!list.length){$("rows").innerHTML='<tr><td colspan="7">No documents found.</td></tr>';return;}
   for(const r of list){
     const tr=document.createElement("tr");
-    [r.id,r.name||r.documentTitle||"",r.designationAffiliation||r.designation||r.affiliation||r.issuingAuthority||"",r.validity||"",r.remarks||""].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    [displayId(r),r.name||r.documentTitle||"",r.designationAffiliation||r.designation||r.affiliation||r.issuingAuthority||"",r.validity||"",r.remarks||""].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
     const st=document.createElement("td");st.innerHTML=`<span class="status ${r.status==="revoked"?"revoked":"valid"}">${r.status==="revoked"?"REVOKED":"VALID"}</span>`;tr.appendChild(st);
     const actions=document.createElement("td");
     const edit=document.createElement("button");edit.textContent="Edit";edit.onclick=()=>editRecord(r);
     const revoke=document.createElement("button");revoke.textContent=r.status==="revoked"?"Restore":"Revoke";revoke.className=r.status==="revoked"?"":"danger";revoke.onclick=()=>toggleStatus(r);
-    const qr=document.createElement("button");qr.textContent="QR";qr.onclick=()=>showQr(r.id);
+    const qr=document.createElement("button");qr.textContent="QR";qr.onclick=()=>showQr(displayId(r));
     const del=document.createElement("button");del.textContent="Delete";del.className="danger";del.title="Permanently delete this document";del.onclick=()=>deleteRecord(r);
     actions.append(edit,revoke,qr,del);tr.appendChild(actions);$("rows").appendChild(tr);
   }
 }
 function editRecord(r){
-  editing={collection:r._collection,id:r.id};$("recordId").value=r.id;$("recordId").disabled=true;
+  editing={collection:r._collection,id:r._docId||r.id};$("recordId").value=displayId(r);$("recordId").disabled=true;
   $("name").value=r.name||r.documentTitle||"";$("designationAffiliation").value=r.designationAffiliation||r.designation||r.affiliation||r.issuingAuthority||"";
   $("subject").value=r.subject||r.description||"";$("issuedDate").value=r.issuedDate||r.issueDate||r.issuedOn||"";$("validity").value=r.validity||"";$("remarks").value=r.remarks||"";$("status").value=r.status||"valid";
   $("formTitle").textContent="Edit document";$("saveBtn").textContent="Update document";window.scrollTo({top:0,behavior:"smooth"});
@@ -66,22 +69,22 @@ function editRecord(r){
 $("recordForm").addEventListener("submit",async e=>{
   e.preventDefault();
   try{
-    const {id,data}=dataFromForm();if(!id)throw Error("Enter a document number.");
-    const target=editing?.collection||"documents";
-    if(editing&&editing.id!==id)throw Error("The document number cannot be changed while editing.");
-    await setDoc(doc(db,target,id),data,{merge:true});
+    const {id,storageKey,data}=dataFromForm();if(!id)throw Error("Enter a document number.");
+     const target=editing?.collection||"documents";
+     if(editing&&editing.id!==storageKey)throw Error("The document number cannot be changed while editing.");
+     await setDoc(doc(db,target,storageKey),data,{merge:true});
     message(editing?"Document updated.":"Document saved.",true);clearForm();await loadAll();
   }catch(e){message(e.message||"Unable to save document.");}
 });
 $("clearBtn").onclick=()=>{clearForm();message("");};
 async function toggleStatus(r){
-  if(!confirm((r.status==="revoked"?"Restore":"Revoke")+" "+r.id+"?"))return;
-  try{await setDoc(doc(db,r._collection,r.id),{status:r.status==="revoked"?"valid":"revoked",updatedAt:new Date().toISOString()},{merge:true});await loadAll();message("Document status updated.",true);}
+  if(!confirm((r.status==="revoked"?"Restore":"Revoke")+" "+displayId(r)+"?"))return;
+   try{await setDoc(doc(db,r._collection,r._docId||r.id),{status:r.status==="revoked"?"valid":"revoked",updatedAt:new Date().toISOString()},{merge:true});await loadAll();message("Document status updated.",true);}
   catch(e){message("Unable to update status: "+e.message);}
 }
 async function deleteRecord(r){
-  if(!confirm("Permanently delete document "+r.id+"? This action cannot be undone."))return;
-  try{await deleteDoc(doc(db,r._collection,r.id));if(editing?.id===r.id)clearForm();await loadAll();message("Document deleted successfully.",true);}
+  if(!confirm("Permanently delete document "+displayId(r)+"? This action cannot be undone."))return;
+   try{await deleteDoc(doc(db,r._collection,r._docId||r.id));if(editing?.id===(r._docId||r.id))clearForm();await loadAll();message("Document deleted successfully.",true);}
   catch(e){message("Unable to delete document: "+e.message);}
 }
 $("search").oninput=render;$("refreshBtn").onclick=()=>loadAll().catch(e=>message(e.message));
@@ -92,9 +95,10 @@ $("importBtn").onclick=async()=>{
     const parsed=Papa.parse(await file.text(),{header:true,skipEmptyLines:true,transformHeader:h=>h.trim().toLowerCase()});
     if(parsed.errors.length)throw Error(parsed.errors[0].message);let count=0;
     for(const row of parsed.data){
-      const id=(row["document number"]||row["certificate number"]||"").trim().toUpperCase();if(!id)continue;
+      const id=String(row["document number"]||row["certificate number"]||row["document id"]||row["certificate id"]||"").trim().toUpperCase();if(!id)continue;
+       const storageKey=storageId(id);
       const payload={documentNumber:id,name:(row["name"]||row["document title"]||"").trim(),designationAffiliation:(row["designation / affiliation"]||row["designation/affiliation"]||row["designation"]||row["affiliation"]||row["issuing authority"]||"").trim(),subject:(row["subject"]||row["description"]||"").trim(),issuedDate:(row["issued date"]||row["issue date"]||"").trim(),validity:(row["validity"]||"").trim(),remarks:(row["remarks"]||"").trim(),status:"valid",updatedAt:new Date().toISOString()};
-      await setDoc(doc(db,"documents",id),payload,{merge:true});count++;
+      await setDoc(doc(db,"documents",storageKey),payload,{merge:true});count++;
     }
     message(`Imported ${count} documents into Firebase.`,true);await loadAll();
   }catch(e){message("Import failed: "+e.message);}
