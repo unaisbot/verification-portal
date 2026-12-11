@@ -18,6 +18,16 @@
 <div class="field"><label for="status">Record status (admin only)</label><select id="status"><option value="valid">Active</option><option value="revoked">Revoked</option></select></div>
 </div><button class="btn" type="submit" id="saveBtn">Save record</button> <button class="btn secondary" type="button" id="clearBtn">Clear</button></form><div id="message" role="status"></div></section>
 <section class="panel"><h2>One-time CSV import</h2><p class="hint">Import TBARC records from a CSV. Expected columns: Certificate number (or Document number), Name, Affiliation, Subject. New imports are saved as documents.</p><input id="csvFile" type="file" accept=".csv,text/csv"><button class="btn" id="importBtn" type="button">Import CSV to Firebase</button><p class="hint">Existing documents with matching numbers will be updated.</p></section>
+<section class="panel" style="grid-column:1/-1;border:1px solid #cfe2d3;background:#fbfefb">
+<h2>Receipt CSV import</h2>
+<p class="hint">Import the 20-column CSV exported from the TBARC Receipt Management Google Sheet. Receipt tokens are SHA-256 hashed in the browser before being used as Firestore document IDs. The original token is not stored in Firestore.</p>
+<div class="formgrid">
+<div class="field full"><label for="receiptCsvFile">Select receipt CSV file</label><input id="receiptCsvFile" type="file" accept=".csv,text/csv"></div>
+</div>
+<div style="display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:10px"><button class="btn" id="previewReceiptBtn" type="button">Validate CSV</button><button class="btn" id="importReceiptsBtn" type="button" disabled>Import receipts to Firebase</button></div>
+<p class="hint" id="receiptImportMessage" role="status" aria-live="polite" style="margin-top:12px">Choose a CSV file and validate it before importing.</p>
+<div id="receiptPreview" class="hint" style="margin-top:8px"></div>
+</section>
 </div>
 <section class="panel" style="margin-top:16px"><h2>Records</h2><div class="toolbar"><input id="search" placeholder="Search documents by number, name or subject"><button class="btn secondary" id="refreshBtn">Refresh</button></div><div class="tablewrap"><table><thead><tr><th>Document ID</th><th>Name</th><th>Designation / Affiliation</th><th>Validity</th><th>Remarks</th><th>Status</th><th>Actions</th></tr></thead><tbody id="rows"><tr><td colspan="7">Loading records…</td></tr></tbody></table></div></section>
 </main>
@@ -103,6 +113,64 @@ $("importBtn").onclick=async()=>{
     message(`Imported ${count} documents into Firebase.`,true);await loadAll();
   }catch(e){message("Import failed: "+e.message);}
 };
+// Receipt CSV import: tokens are hashed client-side and only the hash is used as the Firestore document ID.
+const RECEIPT_HEADERS=["receipt_number","issued_date","transaction_date","participant_name","email","designation_affiliation_address","purpose","amount","payment_mode","transaction_id","pdf_link","generated","email_status","access_token","verification_url","access_status","csv_export_status","csv_export_date","import_status","import_date"];
+let validatedReceiptRows=[];
+function receiptImportMessage(text,good=false){const el=$("receiptImportMessage");el.textContent=text;el.style.color=good?"#168044":"#b42318";}
+function normalizeCsvHeader(value){return String(value||"").replace(/^\uFEFF/,"").trim().toLowerCase();}
+async function sha256Hex(value){const bytes=new TextEncoder().encode(value);const digest=await crypto.subtle.digest("SHA-256",bytes);return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");}
+function validateReceiptCsvRows(rows){
+  const seen=new Set(),valid=[],errors=[];
+  rows.forEach((row,index)=>{
+    const line=index+2,token=String(row.access_token||"").trim(),number=String(row.receipt_number||"").trim();
+    if(!number){errors.push(`Row ${line}: Receipt_Number is missing.`);return;}
+    if(!/^[a-f0-9]{40,128}$/i.test(token)){errors.push(`Row ${line}: Access_Token is missing or has an invalid format.`);return;}
+    if(seen.has(token)){errors.push(`Row ${line}: Duplicate Access_Token in this CSV.`);return;}seen.add(token);
+    if(!String(row.participant_name||"").trim()){errors.push(`Row ${line}: Participant_Name is missing.`);return;}
+    if(!String(row.amount||"").trim()||!Number.isFinite(Number(String(row.amount).replace(/,/g,"")))){errors.push(`Row ${line}: Amount is missing or not numeric.`);return;}
+    const access=String(row.access_status||"ACTIVE").trim().toUpperCase();
+    if(!["ACTIVE","REVOKED"].includes(access)){errors.push(`Row ${line}: Access_Status must be ACTIVE or REVOKED.`);return;}
+    valid.push({row,token,number,status:access});
+  });
+  return {valid,errors};
+}
+$("previewReceiptBtn").onclick=async()=>{
+  const file=$("receiptCsvFile").files[0];validatedReceiptRows=[];$("importReceiptsBtn").disabled=true;$("receiptPreview").textContent="";
+  if(!file){receiptImportMessage("Choose the receipt CSV file first.");return;}
+  try{
+    const parsed=Papa.parse(await file.text(),{header:true,skipEmptyLines:true,transformHeader:normalizeCsvHeader});
+    if(parsed.errors.length)throw Error(parsed.errors[0].message);
+    const headers=(parsed.meta.fields||[]).map(normalizeCsvHeader);
+    const missing=RECEIPT_HEADERS.filter(h=>!headers.includes(h));
+    if(missing.length)throw Error("CSV is missing required columns: "+missing.join(", "));
+    const result=validateReceiptCsvRows(parsed.data);
+    validatedReceiptRows=result.valid;
+    const summary=`Rows found: ${parsed.data.length}. Valid rows: ${result.valid.length}. Rows with errors: ${result.errors.length}.`;
+    $("receiptPreview").textContent=summary+(result.errors.length?" First errors: "+result.errors.slice(0,5).join(" | "):"");
+    if(result.errors.length){receiptImportMessage("Validation found errors. Correct the CSV and validate it again.");return;}
+    if(!result.valid.length){receiptImportMessage("No valid receipt rows found.");return;}
+    $("importReceiptsBtn").disabled=false;receiptImportMessage("CSV validation successful. You can now import the receipts.",true);
+  }catch(e){receiptImportMessage("CSV validation failed: "+(e.message||e));}
+};
+$("importReceiptsBtn").onclick=async()=>{
+  if(!validatedReceiptRows.length){receiptImportMessage("Validate a CSV before importing.");return;}
+  if(!confirm(`Import or update ${validatedReceiptRows.length} receipt record(s) in Firestore?`))return;
+  $("importReceiptsBtn").disabled=true;$("previewReceiptBtn").disabled=true;
+  let done=0;
+  try{
+    for(const item of validatedReceiptRows){
+      const r=item.row,tokenHash=await sha256Hex(item.token);
+      const payload={receiptNumber:item.number,issuedDate:String(r.issued_date||""),transactionDate:String(r.transaction_date||""),participantName:String(r.participant_name||""),purpose:String(r.purpose||""),amount:String(r.amount||"").replace(/,/g,""),paymentMode:String(r.payment_mode||""),transactionId:String(r.transaction_id||""),status:item.status,updatedAt:new Date().toISOString()};
+      await setDoc(doc(db,"receipts",tokenHash),payload,{merge:true});done++;
+      receiptImportMessage(`Importing receipts… ${done} of ${validatedReceiptRows.length} completed.`,true);
+    }
+    receiptImportMessage(`Successfully imported/updated ${done} receipt record(s). The verification links can now be tested. Update Import_Status and Import_Date in the Google Sheet after confirming this result.`,true);
+    $("receiptPreview").textContent+=` Import result: ${done}/${validatedReceiptRows.length} successful.`;
+    validatedReceiptRows=[];$("receiptCsvFile").value="";
+  }catch(e){receiptImportMessage(`Import stopped after ${done} record(s). Error: ${e.message||e}. You can safely retry the same CSV; matching token hashes update the same records.`);}
+  finally{$("previewReceiptBtn").disabled=false;$("importReceiptsBtn").disabled=true;}
+};
+
 function showQr(id){
   $("qr").innerHTML="";const url=new URL("../",location.href);url.searchParams.set("id",id);
   new QRCode($("qr"),{text:url.toString(),width:190,height:190});$("qrCaption").textContent=url.toString();$("qrModal").classList.add("show");
