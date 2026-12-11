@@ -1,0 +1,29 @@
+TBARC PRIVATE RECEIPT VERIFICATION — GITHUB PAGES + APPS SCRIPT
+
+FILES
+- receipt/index.html: participant-facing mobile-friendly receipt page.
+- RECEIPT-BACKEND-Code.gs: complete updated Apps Script code.
+
+IMPORTANT URL FLOW
+- Participant link: https://verify.tbarc.in/receipt/?token=LONG_PRIVATE_TOKEN
+- GitHub Pages page calls the Apps Script Web App using JSONP.
+- Apps Script validates the token against the private Receipts sheet and returns only the required receipt details.
+- The PDF remains attached to the email and is not exposed by this page.
+
+INSTALLATION
+1. In the existing GitHub repository, upload the entire `receipt` folder (including index.html) to the repository root. Do not replace or delete the existing index.html, admin folder, Firebase config, or CNAME.
+2. In Apps Script, replace Code.gs with RECEIPT-BACKEND-Code.gs. Keep the existing ReceiptView.html file; it remains as a fallback for old direct Apps Script links.
+3. Save, then Deploy > Manage deployments > Edit the existing Web App > New version > Deploy. Keep Execute as: Me and Who has access: Anyone.
+4. No DNS change is required. The existing CNAME verify.tbarc.in remains unchanged.
+5. Generate a NEW test receipt. Its Verification_URL should begin `https://verify.tbarc.in/receipt/?token=`.
+6. Test that link on desktop and mobile. Confirm all nine receipt fields appear. The old links already sent in earlier emails will still point to the old Apps Script page; send a new email for a new test receipt.
+
+SECURITY
+- Keep the Drive output folder private.
+- Do not publish the Access_Token column or receipt register.
+- Anyone possessing a valid active token can see the receipt details. Revoking Access_Status blocks future verification.
+- The JSONP callback is fixed to TBARCReceiptCallback; the page inserts all returned values using textContent.
+
+TROUBLESHOOTING
+- If the page says connection problem, check the Web App deployment is accessible to Anyone and the URL in receipt/index.html matches the active deployment URL.
+- If the page says invalid/revoked, check Access_Token and Access_Status in the private Receipts sheet.
