@@ -30,6 +30,13 @@
 </section>
 </div>
 <section class="panel" style="margin-top:16px"><h2>Records</h2><div class="toolbar"><input id="search" placeholder="Search documents by number, name or subject"><button class="btn secondary" id="refreshBtn">Refresh</button></div><div class="tablewrap"><table><thead><tr><th>Document ID</th><th>Name</th><th>Designation / Affiliation</th><th>Validity</th><th>Remarks</th><th>Status</th><th>Actions</th></tr></thead><tbody id="rows"><tr><td colspan="7">Loading records…</td></tr></tbody></table></div></section>
+<section class="panel" style="margin-top:16px">
+<h2>Receipt management</h2>
+<p class="hint">Search all receipt records currently stored in Firestore. Revoke keeps the record for audit purposes; Delete permanently removes the Firestore verification record.</p>
+<div class="toolbar"><input id="receiptSearch" placeholder="Search receipt number or participant name"><button class="btn secondary" id="refreshReceiptsBtn" type="button">Refresh receipts</button><span class="hint" id="receiptCount"></span></div>
+<div class="tablewrap"><table style="min-width:850px"><thead><tr><th>Receipt number</th><th>Participant name</th><th>Amount</th><th>Issued date</th><th>Status</th><th>Actions</th></tr></thead><tbody id="receiptRows"><tr><td colspan="6">Loading receipts…</td></tr></tbody></table></div>
+<p class="hint" id="receiptManagementMessage" role="status" aria-live="polite"></p>
+</section>
 </main>
 <div class="modal" id="qrModal"><div class="modalbox"><h2>Verification QR code</h2><div id="qr"></div><p class="hint" id="qrCaption"></p><button class="btn" id="closeQr">Close</button></div></div>
 <script type="module">
@@ -171,6 +178,45 @@ $("importReceiptsBtn").onclick=async()=>{
   finally{$("previewReceiptBtn").disabled=false;$("importReceiptsBtn").disabled=true;}
 };
 
+// Receipt management: records are managed directly in Firestore, independently of Sheets/Apps Script.
+let receiptCache=[];
+function receiptManagementMessage(text,good=false){const el=$("receiptManagementMessage");el.textContent=text;el.style.color=good?"#168044":"#b42318";}
+function renderReceiptRows(){
+  const q=$("receiptSearch").value.trim().toLowerCase(),body=$("receiptRows");body.innerHTML="";
+  const filtered=receiptCache.filter(r=>String(r.receiptNumber||"").toLowerCase().includes(q)||String(r.participantName||"").toLowerCase().includes(q));
+  $("receiptCount").textContent=`${filtered.length} of ${receiptCache.length} receipt(s)`;
+  if(!filtered.length){body.innerHTML='<tr><td colspan="6">No matching receipts found.</td></tr>';return;}
+  filtered.forEach(r=>{
+    const tr=document.createElement("tr");
+    const values=[r.receiptNumber||r._docId,r.participantName||"—",r.amount?`₹${Number(r.amount).toLocaleString("en-IN")}`:"—",r.issuedDate||"—"];
+    values.forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    const statusTd=document.createElement("td"),active=String(r.status||"ACTIVE").toUpperCase()==="ACTIVE";statusTd.innerHTML=`<span class="status ${active?'valid':'revoked'}">${active?'ACTIVE':'REVOKED'}</span>`;tr.appendChild(statusTd);
+    const actions=document.createElement("td");
+    const toggle=document.createElement("button");toggle.textContent=active?"Revoke":"Restore";toggle.className=active?"danger":"";toggle.onclick=()=>changeReceiptStatus(r,active?"REVOKED":"ACTIVE");
+    const del=document.createElement("button");del.textContent="Delete";del.className="danger";del.title="Permanently delete this Firestore receipt record";del.onclick=()=>deleteReceipt(r);
+    actions.append(toggle,del);tr.appendChild(actions);body.appendChild(tr);
+  });
+}
+async function loadReceipts(){
+  $("receiptRows").innerHTML='<tr><td colspan="6">Loading receipts…</td></tr>';
+  try{const snap=await getDocs(collection(db,"receipts"));receiptCache=snap.docs.map(d=>({_docId:d.id,...d.data()})).sort((a,b)=>String(a.receiptNumber||"").localeCompare(String(b.receiptNumber||""),undefined,{numeric:true}));renderReceiptRows();receiptManagementMessage("Receipt list loaded from Firestore.",true);}
+  catch(e){$("receiptRows").innerHTML='<tr><td colspan="6">Unable to load receipts. Check administrator permissions.</td></tr>';receiptManagementMessage("Unable to load receipt list: "+(e.message||e));}
+}
+async function changeReceiptStatus(r,nextStatus){
+  const label=r.receiptNumber||r._docId;
+  if(!confirm(`${nextStatus==="REVOKED"?"Revoke":"Restore"} receipt ${label}?`))return;
+  try{await setDoc(doc(db,"receipts",r._docId),{status:nextStatus,updatedAt:new Date().toISOString()},{merge:true});receiptManagementMessage(`Receipt ${label} updated to ${nextStatus}.`,true);await loadReceipts();}
+  catch(e){receiptManagementMessage("Unable to update receipt: "+(e.message||e));}
+}
+async function deleteReceipt(r){
+  const label=r.receiptNumber||r._docId;
+  if(!confirm(`Permanently delete receipt ${label} from Firestore? The verification link will stop finding this record. This cannot be undone. The Google Sheet row and Drive PDF will NOT be deleted.`))return;
+  try{await deleteDoc(doc(db,"receipts",r._docId));receiptManagementMessage(`Receipt ${label} permanently deleted from Firestore.`,true);await loadReceipts();}
+  catch(e){receiptManagementMessage("Unable to delete receipt: "+(e.message||e));}
+}
+$("receiptSearch").oninput=renderReceiptRows;
+$("refreshReceiptsBtn").onclick=loadReceipts;
+
 function showQr(id){
   $("qr").innerHTML="";const url=new URL("../",location.href);url.searchParams.set("id",id);
   new QRCode($("qr"),{text:url.toString(),width:190,height:190});$("qrCaption").textContent=url.toString();$("qrModal").classList.add("show");
@@ -179,7 +225,7 @@ $("closeQr").onclick=()=>$("qrModal").classList.remove("show");
 onAuthStateChanged(auth,async user=>{
   if(!user){location.replace("index.html");return;}
   try{const admin=await getDoc(doc(db,"admins",user.uid));if(!admin.exists()||admin.data().role!=="admin"){await signOut(auth);location.replace("index.html");return;}
-    $("signedIn").textContent="Signed in: "+user.email;await loadAll();
+    $("signedIn").textContent="Signed in: "+user.email;await Promise.all([loadAll(),loadReceipts()]);
   }catch(e){message("Access check failed: "+e.message);}
 });
 </script></body></html>
