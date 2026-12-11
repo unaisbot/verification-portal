@@ -9,8 +9,6 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
     }
 
-    // Public users can retrieve one record by its exact document ID.
-    // They cannot list or browse the collection.
     match /certificates/{certificateId} {
       allow get: if true;
       allow list: if isAdmin();
@@ -23,8 +21,14 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // An authenticated user can read only their own admin role document.
-    // Admin records can only be created/changed manually in the Firebase console.
+    // Receipt documents use SHA-256(token) as their Firestore document ID.
+    // Public users can verify a known token but cannot list receipt records.
+    match /receipts/{tokenHash} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
     match /admins/{adminId} {
       allow get: if request.auth != null && request.auth.uid == adminId;
       allow list, create, update, delete: if false;
