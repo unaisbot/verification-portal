@@ -14,7 +14,7 @@
     .status{display:inline-block;background:#e5f5e9;color:#176b35;padding:7px 12px;border-radius:20px;font-weight:bold;font-size:13px}
     .status.error{background:#fff0ed;color:#a12b20}.details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:20px}
     .field{background:#f7f9f8;padding:14px;border-radius:8px;min-width:0;overflow-wrap:anywhere}.label{font-size:11px;color:#65736c;margin-bottom:7px;text-transform:uppercase;letter-spacing:.4px}.value{font-weight:600;line-height:1.45;white-space:pre-wrap;word-break:break-word}
-    .note{font-size:13px;color:#66736c;line-height:1.6;margin:20px 0 0}#message{color:#59665f;line-height:1.6;margin-top:16px}.hidden{display:none!important}footer{text-align:center;color:#718078;font-size:12px;padding:20px}
+    #message{color:#59665f;line-height:1.6;margin-top:16px}.hidden{display:none!important}footer{text-align:center;color:#718078;font-size:12px;padding:20px}
     @media(max-width:430px){main{margin:15px auto}.details{grid-template-columns:1fr}.field{padding:13px}}
   </style>
 </head>
@@ -23,8 +23,11 @@
   <main>
     <section class="card" aria-live="polite">
       <span id="status" class="status">Checking receipt…</span>
-      <h2 id="heading" style="margin:16px 0 4px">Receipt details</h2>
+      <h2 id="heading" style="margin:16px 0 4px">Receipt verification</h2>
+      <p id="message">Please wait while we verify this receipt with TBARC's private register.</p>
       <div id="details" class="details hidden">
+        <div class="field"><div class="label">Receipt number</div><div class="value" id="receiptNumber"></div></div>
+        <div class="field"><div class="label">Date</div><div class="value" id="issuedDate"></div></div>
         <div class="field"><div class="label">Received from</div><div class="value" id="participantName"></div></div>
         <div class="field"><div class="label">Purpose</div><div class="value" id="purpose"></div></div>
         <div class="field"><div class="label">Amount</div><div class="value" id="amount"></div></div>
@@ -32,39 +35,83 @@
         <div class="field"><div class="label">Transaction ID</div><div class="value" id="transactionId"></div></div>
         <div class="field"><div class="label">Transaction date</div><div class="value" id="transactionDate"></div></div>
       </div>
-      <p id="message" class="hidden" role="status"></p>
-      <p id="note" class="note hidden">This receipt record has been verified against TBARC's private receipt register. The PDF receipt is attached to the original email. Anyone holding this unique link can view these details. Do not share the link publicly.</p>
     </section>
   </main>
   <footer>© TBARC India · Receipt verification</footer>
-<script>
-(function(){
-  'use strict';
-  // This endpoint returns JSONP so GitHub Pages can securely read the result without CORS configuration.
-  var APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxOaTVaKYI_c9K6qN1Sv1QvZmZl57O8M1DYi-nGiTkyTHdhyttJxXJsiEfDx2to32CH/exec';
-  var params = new URLSearchParams(window.location.search);
-  var token = params.get('token') || '';
-  var status = document.getElementById('status');
-  var message = document.getElementById('message');
-  var details = document.getElementById('details');
-  function showError(title, text){status.textContent=title;status.classList.add('error');message.textContent=text;message.classList.remove('hidden');document.getElementById('heading').textContent=title;}
-  window.TBARCReceiptCallback = function(data){
-    if(!data || !data.ok || !data.receipt){showError((data&&data.title)||'Unable to verify receipt',(data&&data.message)||'Please try again later or contact TBARC.');return;}
-    var r=data.receipt;
-    var fields={participantName:r.participantName,purpose:r.purpose,amount:r.amount,paymentMode:r.paymentMode,transactionId:r.transactionId,transactionDate:r.transactionDate};
-    Object.keys(fields).forEach(function(id){document.getElementById(id).textContent=fields[id]||'Not provided';});
-    status.textContent='✓ Receipt link verified';
-    document.getElementById('heading').textContent='No. '+(r.receiptNumber||'')+'  |  Date: '+(r.issuedDate||'Not provided');
-    details.classList.remove('hidden');document.getElementById('note').classList.remove('hidden');
-  };
-  if(!token || token.length<40){showError('Invalid receipt link','The verification link is incomplete or invalid. Please use the complete link provided by TBARC.');return;}
-  var script=document.createElement('script');
-  script.src=APPS_SCRIPT_URL+'?action=receipt&callback=TBARCReceiptCallback&token='+encodeURIComponent(token);
-  script.async=true;
-  script.onerror=function(){showError('Connection problem','We could not connect to TBARC receipt verification. Please check your internet connection and try again.');};
-  document.head.appendChild(script);
-  window.setTimeout(function(){if(status.textContent==='Checking receipt…')showError('Verification timed out','TBARC did not respond in time. Please refresh this page or try again later.');},20000);
-})();
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+  import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+  import { firebaseConfig } from "../firebase-config.js";
+
+  const statusEl = document.getElementById('status');
+  const messageEl = document.getElementById('message');
+  const detailsEl = document.getElementById('details');
+  const headingEl = document.getElementById('heading');
+
+  function showError(title, message) {
+    statusEl.textContent = title;
+    statusEl.classList.add('error');
+    headingEl.textContent = title;
+    messageEl.textContent = message;
+  }
+
+  function sha256Hex(value) {
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)).then(buffer =>
+      Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
+    );
+  }
+
+  function display(id, value) {
+    document.getElementById(id).textContent = value == null || value === '' ? 'Not provided' : String(value);
+  }
+
+  async function verifyReceipt() {
+    const token = new URLSearchParams(window.location.search).get('token') || '';
+    if (!/^[a-f0-9]{40,128}$/i.test(token)) {
+      showError('Invalid receipt link', 'The verification link is incomplete or invalid. Please use the complete link provided by TBARC.');
+      return;
+    }
+
+    try {
+      const app = initializeApp(firebaseConfig);
+      const db = getFirestore(app);
+      const hash = await sha256Hex(token);
+      const snapshot = await getDoc(doc(db, 'receipts', hash));
+
+      if (!snapshot.exists()) {
+        showError('Receipt not found', 'This verification link is invalid or the receipt record is unavailable. Please contact TBARC.');
+        return;
+      }
+
+      const receipt = snapshot.data();
+      if (receipt.tokenHash !== hash) {
+        showError('Invalid receipt link', 'The receipt verification token could not be confirmed.');
+        return;
+      }
+      if (String(receipt.status || '').toUpperCase() !== 'ACTIVE') {
+        showError('Receipt link revoked', 'This receipt verification link has been revoked by TBARC. Please contact the issuing organisation.');
+        return;
+      }
+
+      display('receiptNumber', 'No. ' + (receipt.receiptNumber || ''));
+      display('issuedDate', receipt.issuedDate);
+      display('participantName', receipt.participantName);
+      display('purpose', receipt.purpose);
+      display('amount', '₹' + (receipt.amount || ''));
+      display('paymentMode', receipt.paymentMode);
+      display('transactionId', receipt.transactionId);
+      display('transactionDate', receipt.transactionDate);
+
+      statusEl.textContent = '✓ Receipt link verified';
+      messageEl.textContent = 'This receipt has been successfully verified against TBARC records.';
+      detailsEl.classList.remove('hidden');
+    } catch (error) {
+      console.error('TBARC receipt verification error:', error);
+      showError('Verification problem', 'We could not retrieve the receipt record. Please check your internet connection and try again. If the problem continues, contact TBARC.');
+    }
+  }
+
+  verifyReceipt();
 </script>
 </body>
 </html>
